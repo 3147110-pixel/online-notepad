@@ -125,7 +125,7 @@ function render(){
 function open(id,push=true){
   currentId=id; const n=current(); if(!n)return;
   $('title').value=n.title; $('editor').value=n.body; updateCount(); render();
-  if(push) history.replaceState(null,'','?note='+encodeURIComponent(id));
+  history.replaceState(null,'',location.pathname);
 }
 function changed(){
   const n=current(); if(!n)return;
