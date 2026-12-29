@@ -29,6 +29,13 @@
   #status{color:var(--muted);font-size:13px;white-space:nowrap}
   #editor{flex:1;width:100%;border:0;outline:none;resize:none;padding:22px clamp(16px,4vw,48px);font:16px/1.75 ui-monospace,SFMono-Regular,Consolas,"Microsoft YaHei",monospace;background:var(--bg);color:var(--text)}
   footer{padding:8px 16px;color:var(--muted);font-size:12px;background:var(--panel);border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  #syncPanel{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:20;padding:16px}
+  #syncPanel.open{display:flex}
+  .card{background:var(--panel);color:var(--text);border-radius:14px;padding:20px;width:min(480px,100%);box-shadow:0 10px 40px rgba(0,0,0,.25)}
+  .card h2{margin:0 0 8px;font-size:18px}.card p{color:var(--muted);font-size:13px;line-height:1.6}
+  .card label{display:block;font-size:13px;color:var(--muted);margin:12px 0 5px}
+  .card input{width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);outline:none;font-size:14px}
+  .card .row{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
   @media(max-width:760px){
     aside{position:fixed;inset:0 auto 0 0;z-index:10;transform:translateX(-100%);transition:.2s;box-shadow:0 0 30px rgba(0,0,0,.2)}
     aside.open{transform:none} #menu{display:block}
@@ -49,6 +56,7 @@
       <button id="menu">☰</button>
       <input id="title" placeholder="无标题" maxlength="100">
       <span id="status">已保存</span>
+      <button id="syncBtn">☁️ 同步</button>
       <button id="copyBtn">复制</button>
       <button id="downloadBtn">下载 TXT</button>
       <button id="importBtn">导入</button>
@@ -56,11 +64,31 @@
       <input type="file" id="file" accept=".txt,.md,text/plain" hidden>
     </header>
     <textarea id="editor" placeholder="在这里开始写…&#10;&#10;内容会自动保存在当前浏览器，刷新页面不会丢失。" autofocus></textarea>
-    <footer><span id="count">0 字</span><span>保存在当前浏览器本机 · 换设备不会自动同步</span></footer>
+    <footer><span id="count">0 字</span><span id="syncState">未开启云同步 · 内容只在本机</span></footer>
   </main>
 </div>
+<div id="syncPanel">
+  <div class="card">
+    <h2>☁️ 跨设备同步</h2>
+    <p>在每台设备上填<b>相同的同步码</b>，笔记就会自动同步到云端，换手机、换电脑打开同一网址都能看到。同步码相当于密码，别发给别人。</p>
+    <label>同步服务地址（部署后填入，一般不用改）</label>
+    <input id="apiInput" placeholder="https://你的-worker.workers.dev">
+    <label>同步码（至少 12 位，第一台设备点“生成”）</label>
+    <input id="keyInput" placeholder="例如 xxxx-xxxx-xxxx-xxxx">
+    <div class="row">
+      <button id="genBtn">生成同步码</button>
+      <button id="syncNowBtn" class="primary" style="flex:1">保存并同步</button>
+      <button id="closeSyncBtn">关闭</button>
+    </div>
+    <p id="syncMsg"></p>
+  </div>
+</div>
 <script>
-const KEY='online-notepad-v1', THEME='online-notepad-theme';
+const KEY='online-notepad-v1', THEME='online-notepad-theme', SYNC='online-notepad-sync-v1', TOMB='online-notepad-tombstones-v1';
+const DEFAULT_API=''; // 同步服务部署后填入 workers.dev 地址
+let tombstones=[]; try{tombstones=JSON.parse(localStorage.getItem(TOMB))||[]}catch(e){}
+let syncCfg=null; try{syncCfg=JSON.parse(localStorage.getItem(SYNC))}catch(e){}
+let pushTimer=null, lastEditAt=0, syncing=false;
 const $=id=>document.getElementById(id);
 let notes=[], currentId=null, timer=null;
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
@@ -72,6 +100,8 @@ function load(){
   currentId=(notes.find(n=>n.id===wanted)||[...notes].sort((a,b)=>b.updated.localeCompare(a.updated))[0]).id;
   document.documentElement.dataset.theme=localStorage.getItem(THEME)||'light';
   render(); open(currentId,false);
+  if(syncCfg&&syncCfg.api&&syncCfg.key){ pullSync().then(()=>pushSync()); setInterval(()=>{if(Date.now()-lastEditAt>8000)pullSync()},30000); }
+  updateSyncState();
 }
 function save(show=true){
   localStorage.setItem(KEY,JSON.stringify(notes));
@@ -101,7 +131,9 @@ function changed(){
   const n=current(); if(!n)return;
   n.title=$('title').value; n.body=$('editor').value; n.updated=now(); updateCount();
   $('status').textContent='保存中…';
+  lastEditAt=Date.now();
   clearTimeout(timer); timer=setTimeout(()=>{save();render()},350);
+  clearTimeout(pushTimer); pushTimer=setTimeout(pushSync,1600);
 }
 function updateCount(){
   const t=$('editor').value;
@@ -116,9 +148,10 @@ $('newBtn').onclick=()=>{
 };
 $('deleteBtn').onclick=()=>{
   if(!confirm('确定删除这篇笔记？'))return;
+  tombstones.push({id:currentId,deletedAt:now()}); localStorage.setItem(TOMB,JSON.stringify(tombstones));
   notes=notes.filter(n=>n.id!==currentId);
   if(!notes.length) notes=[{id:uid(),title:'无标题笔记',body:'',created:now(),updated:now()}];
-  save(); open(notes[0].id);
+  save(); open(notes[0].id); pushSync();
 };
 $('copyBtn').onclick=async()=>{
   try{await navigator.clipboard.writeText($('editor').value);$('status').textContent='已复制全文'}
@@ -145,6 +178,77 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();changed();save();render()}
 });
 window.addEventListener('beforeunload',()=>{const n=current();if(n){n.title=$('title').value;n.body=$('editor').value;save(false)}});
+function updateSyncState(msg){
+  $('syncState').textContent = msg || (syncCfg&&syncCfg.key ? '☁️ 云同步已开启 · 换设备填相同同步码即可' : '未开启云同步 · 内容只在本机');
+}
+function mergeRemote(remote){
+  const remoteNotes=Array.isArray(remote.notes)?remote.notes:[];
+  const remoteTomb=Array.isArray(remote.tombstones)?remote.tombstones:[];
+  const tombMap={};
+  [...tombstones,...remoteTomb].forEach(t=>{ if(!tombMap[t.id]||t.deletedAt>tombMap[t.id]) tombMap[t.id]=t.deletedAt; });
+  tombstones=Object.entries(tombMap).map(([id,deletedAt])=>({id,deletedAt}));
+  localStorage.setItem(TOMB,JSON.stringify(tombstones));
+  const map={};
+  [...notes,...remoteNotes].forEach(n=>{
+    if(!n||!n.id) return;
+    if(tombMap[n.id] && tombMap[n.id]>=n.updated) return;
+    if(!map[n.id]||n.updated>map[n.id].updated) map[n.id]=n;
+  });
+  notes=Object.values(map);
+  if(!notes.length) notes=[{id:uid(),title:'无标题笔记',body:'',created:now(),updated:now()}];
+  if(!notes.find(n=>n.id===currentId)) currentId=[...notes].sort((a,b)=>b.updated.localeCompare(a.updated))[0].id;
+  save(false);
+  const cur=current();
+  if(cur && Date.now()-lastEditAt>5000){ $('title').value=cur.title; $('editor').value=cur.body; updateCount(); }
+  render();
+}
+async function pullSync(){
+  if(!syncCfg||!syncCfg.api||!syncCfg.key||syncing) return;
+  syncing=true;
+  try{
+    const r=await fetch(syncCfg.api.replace(/\/$/,'')+'/notes',{headers:{'X-Sync-Key':syncCfg.key}});
+    if(!r.ok) throw new Error(r.status);
+    mergeRemote(await r.json());
+    updateSyncState('☁️ 已同步 '+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
+  }catch(e){ updateSyncState('⚠️ 同步失败，检查网络或同步设置（本机内容不受影响）'); }
+  syncing=false;
+}
+async function pushSync(){
+  if(!syncCfg||!syncCfg.api||!syncCfg.key) return;
+  try{
+    const r=await fetch(syncCfg.api.replace(/\/$/,'')+'/notes',{
+      method:'PUT',
+      headers:{'Content-Type':'application/json','X-Sync-Key':syncCfg.key},
+      body:JSON.stringify({notes,tombstones})
+    });
+    if(!r.ok) throw new Error(r.status);
+    updateSyncState('☁️ 已同步 '+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
+  }catch(e){ updateSyncState('⚠️ 同步失败，检查网络或同步设置（本机内容不受影响）'); }
+}
+$('syncBtn').onclick=()=>{
+  $('apiInput').value=(syncCfg&&syncCfg.api)||DEFAULT_API;
+  $('keyInput').value=(syncCfg&&syncCfg.key)||'';
+  $('syncMsg').textContent='';
+  $('syncPanel').classList.add('open');
+};
+$('closeSyncBtn').onclick=()=>$('syncPanel').classList.remove('open');
+$('genBtn').onclick=()=>{
+  const a=new Uint8Array(16); crypto.getRandomValues(a);
+  const hex=[...a].map(b=>b.toString(16).padStart(2,'0')).join('');
+  $('keyInput').value=hex.match(/.{4}/g).join('-');
+  $('syncMsg').textContent='已生成。保存后，把这个同步码记下来，在其他设备上填一模一样的。';
+};
+$('syncNowBtn').onclick=async()=>{
+  const api=$('apiInput').value.trim(), key=$('keyInput').value.trim();
+  if(!api){$('syncMsg').textContent='请先填同步服务地址。';return}
+  if(key.length<12){$('syncMsg').textContent='同步码至少 12 位，可以点“生成同步码”。';return}
+  syncCfg={api,key}; localStorage.setItem(SYNC,JSON.stringify(syncCfg));
+  $('syncMsg').textContent='同步中…';
+  await pullSync(); await pushSync();
+  $('syncMsg').textContent='✅ 已开启同步。其他设备打开同一网址，点“☁️ 同步”填相同同步码即可。';
+  updateSyncState();
+};
+
 load();
 </script>
 </body>
