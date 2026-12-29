@@ -85,7 +85,7 @@
 </div>
 <script>
 const KEY='online-notepad-v1', THEME='online-notepad-theme', SYNC='online-notepad-sync-v1', TOMB='online-notepad-tombstones-v1';
-const DEFAULT_API=''; // 同步服务部署后填入 workers.dev 地址
+const DEFAULT_API='https://online-notepad-sync.xiaoying-notes.workers.dev';
 let tombstones=[]; try{tombstones=JSON.parse(localStorage.getItem(TOMB))||[]}catch(e){}
 let syncCfg=null; try{syncCfg=JSON.parse(localStorage.getItem(SYNC))}catch(e){}
 let pushTimer=null, lastEditAt=0, syncing=false;
