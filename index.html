@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>在线记事本</title>
+<meta name="description" content="打开网址就能编辑、自动保存的简单在线文本记事本">
+<style>
+  :root{--bg:#f6f7f9;--panel:#fff;--text:#1f2328;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb;--accent-text:#fff;--hover:#eef2ff}
+  html[data-theme="dark"]{--bg:#111827;--panel:#1f2937;--text:#f3f4f6;--muted:#9ca3af;--line:#374151;--accent:#3b82f6;--hover:#273449}
+  *{box-sizing:border-box} html,body{height:100%}
+  body{margin:0;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
+  .app{display:flex;height:100dvh}
+  aside{width:280px;flex:0 0 280px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column}
+  .brand{padding:16px;font-size:20px;font-weight:700}
+  .tools{padding:0 12px 12px;display:flex;gap:8px}
+  button{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:9px;padding:8px 12px;cursor:pointer;font-size:14px}
+  button:hover{background:var(--hover)} button.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent);flex:1}
+  input[type="search"]{margin:0 12px 10px;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--text);outline:none}
+  #list{overflow:auto;padding:2px 8px 12px}
+  .item{padding:10px;border-radius:10px;cursor:pointer;border:1px solid transparent}
+  .item:hover{background:var(--hover)} .item.active{background:var(--hover);border-color:var(--line)}
+  .item b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px}
+  .item span{display:block;margin-top:3px;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  main{flex:1;min-width:0;display:flex;flex-direction:column}
+  header{display:flex;align-items:center;gap:8px;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+  #menu{display:none}
+  #title{flex:1;min-width:160px;font-size:18px;font-weight:650;border:0;outline:none;background:transparent;color:var(--text)}
+  #status{color:var(--muted);font-size:13px;white-space:nowrap}
+  #editor{flex:1;width:100%;border:0;outline:none;resize:none;padding:22px clamp(16px,4vw,48px);font:16px/1.75 ui-monospace,SFMono-Regular,Consolas,"Microsoft YaHei",monospace;background:var(--bg);color:var(--text)}
+  footer{padding:8px 16px;color:var(--muted);font-size:12px;background:var(--panel);border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  @media(max-width:760px){
+    aside{position:fixed;inset:0 auto 0 0;z-index:10;transform:translateX(-100%);transition:.2s;box-shadow:0 0 30px rgba(0,0,0,.2)}
+    aside.open{transform:none} #menu{display:block}
+    header button:not(#menu){padding:7px 9px}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside id="sidebar">
+    <div class="brand">📝 在线记事本</div>
+    <div class="tools"><button class="primary" id="newBtn">＋ 新建笔记</button><button id="themeBtn" title="切换深色/浅色">🌙</button></div>
+    <input type="search" id="search" placeholder="搜索笔记…">
+    <div id="list"></div>
+  </aside>
+  <main>
+    <header>
+      <button id="menu">☰</button>
+      <input id="title" placeholder="无标题" maxlength="100">
+      <span id="status">已保存</span>
+      <button id="copyBtn">复制</button>
+      <button id="downloadBtn">下载 TXT</button>
+      <button id="importBtn">导入</button>
+      <button id="deleteBtn">删除</button>
+      <input type="file" id="file" accept=".txt,.md,text/plain" hidden>
+    </header>
+    <textarea id="editor" placeholder="在这里开始写…&#10;&#10;内容会自动保存在当前浏览器，刷新页面不会丢失。" autofocus></textarea>
+    <footer><span id="count">0 字</span><span>保存在当前浏览器本机 · 换设备不会自动同步</span></footer>
+  </main>
+</div>
+<script>
+const KEY='online-notepad-v1', THEME='online-notepad-theme';
+const $=id=>document.getElementById(id);
+let notes=[], currentId=null, timer=null;
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const now=()=>new Date().toISOString();
+function load(){
+  try{notes=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){notes=[]}
+  if(!notes.length) notes=[{id:uid(),title:'我的第一篇笔记',body:'',created:now(),updated:now()}];
+  const wanted=new URLSearchParams(location.search).get('note');
+  currentId=(notes.find(n=>n.id===wanted)||[...notes].sort((a,b)=>b.updated.localeCompare(a.updated))[0]).id;
+  document.documentElement.dataset.theme=localStorage.getItem(THEME)||'light';
+  render(); open(currentId,false);
+}
+function save(show=true){
+  localStorage.setItem(KEY,JSON.stringify(notes));
+  if(show) $('status').textContent='已保存 '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
+}
+function current(){return notes.find(n=>n.id===currentId)}
+function render(){
+  const q=$('search').value.trim().toLowerCase();
+  $('list').innerHTML='';
+  [...notes].sort((a,b)=>b.updated.localeCompare(a.updated))
+    .filter(n=>!q||(n.title+' '+n.body).toLowerCase().includes(q))
+    .forEach(n=>{
+      const d=document.createElement('div');
+      d.className='item'+(n.id===currentId?' active':'');
+      const b=document.createElement('b'); b.textContent=n.title||'无标题';
+      const s=document.createElement('span'); s.textContent=(n.body.trim().split(/\n/)[0]||'（空）')+' · '+new Date(n.updated).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+      d.append(b,s); d.onclick=()=>{open(n.id);$('sidebar').classList.remove('open')};
+      $('list').appendChild(d);
+    });
+}
+function open(id,push=true){
+  currentId=id; const n=current(); if(!n)return;
+  $('title').value=n.title; $('editor').value=n.body; updateCount(); render();
+  if(push) history.replaceState(null,'','?note='+encodeURIComponent(id));
+}
+function changed(){
+  const n=current(); if(!n)return;
+  n.title=$('title').value; n.body=$('editor').value; n.updated=now(); updateCount();
+  $('status').textContent='保存中…';
+  clearTimeout(timer); timer=setTimeout(()=>{save();render()},350);
+}
+function updateCount(){
+  const t=$('editor').value;
+  $('count').textContent=t.replace(/\s/g,'').length+' 字 · '+t.split(/\n/).length+' 行';
+}
+$('title').addEventListener('input',changed);
+$('editor').addEventListener('input',changed);
+$('search').addEventListener('input',render);
+$('newBtn').onclick=()=>{
+  const n={id:uid(),title:'无标题笔记',body:'',created:now(),updated:now()};
+  notes.unshift(n); save(); open(n.id); $('sidebar').classList.remove('open'); $('editor').focus();
+};
+$('deleteBtn').onclick=()=>{
+  if(!confirm('确定删除这篇笔记？'))return;
+  notes=notes.filter(n=>n.id!==currentId);
+  if(!notes.length) notes=[{id:uid(),title:'无标题笔记',body:'',created:now(),updated:now()}];
+  save(); open(notes[0].id);
+};
+$('copyBtn').onclick=async()=>{
+  try{await navigator.clipboard.writeText($('editor').value);$('status').textContent='已复制全文'}
+  catch(e){$('editor').select();document.execCommand('copy');$('status').textContent='已复制全文'}
+};
+$('downloadBtn').onclick=()=>{
+  const n=current(), blob=new Blob([$('editor').value],{type:'text/plain;charset=utf-8'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download=((n.title||'记事本').replace(/[\\/:*?"<>|]/g,'_'))+'.txt'; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+$('importBtn').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; if(!f)return;
+  const n={id:uid(),title:f.name.replace(/\.(txt|md)$/i,''),body:await f.text(),created:now(),updated:now()};
+  notes.unshift(n); save(); open(n.id); e.target.value='';
+};
+$('themeBtn').onclick=()=>{
+  const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
+  document.documentElement.dataset.theme=next; localStorage.setItem(THEME,next);
+};
+$('menu').onclick=()=>$('sidebar').classList.toggle('open');
+document.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();changed();save();render()}
+});
+window.addEventListener('beforeunload',()=>{const n=current();if(n){n.title=$('title').value;n.body=$('editor').value;save(false)}});
+load();
+</script>
+</body>
+</html>
